@@ -1,5 +1,13 @@
 # RiskFlow
 
+## Follow a payment retry
+
+Start with [local configuration](#local-configuration), [start the stack](#start-the-stack) and run the [payment example](#create-a-payment) twice with the same body and idempotency key. Compare the payment IDs, then [retrieve the payment](#retrieve-a-payment). The database transaction records both the payment and its outbox event. Risk scoring runs separately.
+
+[Local benchmark](docs/benchmarks.md) · [Go verification](#go-verification) · [CI workflow](.github/workflows/ci.yml)
+
+Three local runs of 250 unique payments at concurrency 25 produced a median 145 requests/s and a median run p95 of 35.6 ms for HTTP acceptance. These timings exclude downstream scoring.
+
 RiskFlow is a real-time payment risk and ML decisioning platform. The payment core provides validated, idempotent payment creation backed by a PostgreSQL transaction and transactional outbox. A Python worker consumes those events, maintains online Redis features, combines deterministic rules with a versioned XGBoost model, and publishes explainable risk decisions.
 
 ```mermaid
