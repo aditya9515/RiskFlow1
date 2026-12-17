@@ -327,12 +327,27 @@ Reproduce the versioned model from `services/risk-service`:
 
 ## Go verification
 
+**Use a disposable PostgreSQL 17 database only.** Integration helpers truncate payment, outbox and related tables. Apply all migrations to that isolated database first. Never use a shared database or one containing data you need.
+
+### Competing amounts on one key
+
+From the repository root, set `TEST_DATABASE_URL` in your shell to the disposable database URL. Without it, Go skips the database tests. Check for 20 individual passes in the verbose output.
+
+```powershell
+if (-not $env:TEST_DATABASE_URL) { throw "Set TEST_DATABASE_URL to a disposable test database" }
+go -C services/payment-api test -tags=integration -p=1 -timeout=120s -count=20 -v -run '^TestPostgresConcurrentConflictingAmounts$' ./internal/httpapi
+```
+
+Each run releases 32 requests together, 16 for USD 10 and 16 for USD 50. Either amount may win. Expect one 201, 15 matching 200 replays, 16 conflicts (409), one payment and one matching outbox record. This exercises the HTTP handler and PostgreSQL. It does not test downstream Kafka delivery.
+
+### Full Go checks
+
 ```powershell
 Push-Location services/payment-api
 go vet ./...
 go mod tidy
 go test ./...
-$env:TEST_DATABASE_URL = "postgres://riskflow:your_local_password@localhost:5432/riskflow?sslmode=disable"
+if (-not $env:TEST_DATABASE_URL) { throw "Set TEST_DATABASE_URL to a disposable test database" }
 go test -tags=integration -count=1 -p=1 ./...
 go build ./...
 Pop-Location

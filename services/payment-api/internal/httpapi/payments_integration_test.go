@@ -148,6 +148,77 @@ func TestPostgresConcurrentIdenticalRequestsCreateOnePaymentAndEvent(t *testing.
 	assertRowCounts(t, pool, 1, 1)
 }
 
+func TestPostgresConcurrentConflictingAmounts(t *testing.T) {
+	handler, pool := newIntegrationHandler(t)
+	const key = "competing-amounts"
+	const workers = 32
+	amounts := [2]int64{1000, 5000}
+	var results [workers]requestResult
+	start := make(chan struct{})
+	var ready, done sync.WaitGroup
+	ready.Add(workers)
+	for i := range workers {
+		done.Go(func() {
+			body := fmt.Sprintf(`{"customer_id":"customer-1","merchant_id":"merchant-1","device_id":"device-1","amount_minor":%d,"currency":"USD","country":"IN"}`, amounts[i%2])
+			ready.Done()
+			<-start
+			results[i] = performPaymentRequest(handler, key, body)
+		})
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+
+	// Either amount may win. Completion order need not match commit order.
+	winner := -1
+	for i, result := range results {
+		if result.err != nil {
+			t.Fatalf("request %d: %v", i, result.err)
+		}
+		if result.status == http.StatusCreated {
+			if winner != -1 {
+				t.Fatalf("requests %d and %d both created payments", winner, i)
+			}
+			winner = i
+		}
+	}
+	if winner == -1 {
+		t.Fatal("no request returned 201 Created")
+	}
+	id, amount := results[winner].payment.ID, amounts[winner%2]
+	for i, result := range results {
+		if amounts[i%2] != amount {
+			if result.status != http.StatusConflict || result.apiError.Code != "idempotency_conflict" {
+				t.Errorf("request %d: want 409 idempotency_conflict, got %d %s", i, result.status, result.rawBody)
+			}
+			continue
+		}
+		if i != winner && result.status != http.StatusOK {
+			t.Errorf("request %d: want 200 replay, got %d %s", i, result.status, result.rawBody)
+		}
+		if result.payment.ID != id || result.payment.AmountMinor != amount {
+			t.Errorf("request %d: want payment %s amount %d, got %s", i, id, amount, result.rawBody)
+		}
+	}
+
+	assertRowCounts(t, pool, 1, 1)
+	var linked bool
+	err := pool.QueryRow(t.Context(), `
+  SELECT EXISTS (
+   SELECT 1 FROM payments p JOIN outbox_events e ON e.aggregate_id = p.id
+   WHERE p.id::text = $1 AND p.idempotency_key = $2 AND p.amount_minor = $3
+     AND e.event_type = $4 AND e.payload->>'payment_id' = p.id::text
+     AND e.payload->>'amount_minor' = p.amount_minor::text
+  )`, id, key, amount, payment.PaymentCreated).Scan(&linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !linked {
+		t.Fatalf("payment and outbox event do not match winner %s amount %d", id, amount)
+	}
+	t.Logf("winning amount_minor=%d, 1 creation, 15 replays, 16 conflicts", amount)
+}
+
 func TestPostgresInvalidRequestCreatesNoRows(t *testing.T) {
 	handler, pool := newIntegrationHandler(t)
 
