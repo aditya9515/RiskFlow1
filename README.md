@@ -340,6 +340,19 @@ go -C services/payment-api test -tags=integration -p=1 -timeout=120s -count=20 -
 
 Each run releases 32 requests together, 16 for USD 10 and 16 for USD 50. Either amount may win. Expect one 201, 15 matching 200 replays, 16 conflicts (409), one payment and one matching outbox record. This exercises the HTTP handler and PostgreSQL. It does not test downstream Kafka delivery.
 
+### Decision recovery after a failed offset commit
+
+Use the same disposable PostgreSQL setup described above. Run this from the repository root:
+
+```powershell
+if (-not $env:TEST_DATABASE_URL) { throw "Set TEST_DATABASE_URL to a disposable test database" }
+go -C services/payment-api test -tags=integration -p=1 -timeout=120s -count=20 -v -run '^TestPostgresWorkerRecoversAfterOffsetCommitFailure$' ./internal/decision
+```
+
+The first worker persists a REVIEW decision before a controlled consumer fails the offset commit. A fresh worker receives the same record at the same topic, partition and offset. It must classify the delivery as a replay and commit that offset successfully.
+
+Expect 20 passes and no skips. Each run checks that one decision, one audit event, one review item and the original APPLIED receipt remain. A duplicate at a **different** offset gets its own receipt. The test runs the Go worker against PostgreSQL with a simulated Kafka consumer, so it does not exercise broker rebalancing.
+
 ### Full Go checks
 
 ```powershell

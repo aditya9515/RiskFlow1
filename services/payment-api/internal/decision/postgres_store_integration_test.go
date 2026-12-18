@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,94 @@ import (
 
 	"github.com/aditya9515/RiskFlow1/services/payment-api/internal/database"
 )
+
+// Capture the exact record passed to the offset commit, independently of Poll.
+type recoveryConsumer struct {
+	fakeConsumer
+	attempted SourceRecord
+}
+
+func (c *recoveryConsumer) Commit(ctx context.Context, record SourceRecord) error {
+	c.attempted = record
+	return c.fakeConsumer.Commit(ctx, record)
+}
+
+func TestPostgresWorkerRecoversAfterOffsetCommitFailure(t *testing.T) {
+	store, pool := newDecisionIntegrationStore(t)
+	seedDecisionPayment(t, pool, integrationDecisionPaymentID, "PENDING_RISK", time.Now().UTC(), true)
+	record := validSourceRecord()
+	record.LeaderEpoch = 3
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	assertApplied := func() {
+		t.Helper()
+		assertDecisionCounts(t, pool, 1, 1, 1, 1)
+		var status, disposition string
+		err := pool.QueryRow(ctx, `
+        SELECT p.status, r.disposition
+        FROM payments p
+        JOIN decision_ingestion_records r ON r.payment_id = p.id
+        JOIN payment_decisions d ON d.payment_id = p.id AND d.decision = 'REVIEW'
+        JOIN manual_review_queue q ON q.payment_id = p.id AND q.decision_id = d.decision_id
+        JOIN audit_events a ON a.decision_id = d.decision_id
+        WHERE p.id = $1 AND r.source_topic = $2 AND r.source_partition = $3 AND r.source_offset = $4`,
+			integrationDecisionPaymentID, record.Topic, record.Partition, record.Offset,
+		).Scan(&status, &disposition)
+		if err != nil || status != "REVIEW" || disposition != dispositionApplied {
+			t.Fatalf("stored payment/receipt = %q/%q, want REVIEW/APPLIED (error: %v)", status, disposition, err)
+		}
+	}
+
+	run := func(commit func() error, wantErr error) *capturingDecisionMetrics {
+		t.Helper()
+		session, stop := context.WithCancel(ctx)
+		defer stop()
+		consumer := &recoveryConsumer{fakeConsumer: fakeConsumer{
+			record: validSourceRecord(),
+			commit: func() error {
+				err := commit()
+				if err == nil {
+					stop()
+				}
+				return err
+			},
+		}}
+		consumer.record.LeaderEpoch = record.LeaderEpoch
+		worker := newTestWorker(t, consumer, store)
+		metrics := &capturingDecisionMetrics{}
+		worker.metrics = metrics
+		err := worker.Run(session)
+		if !errors.Is(err, wantErr) || ctx.Err() != nil {
+			t.Fatalf("worker returned %v, want %v (deadline: %v)", err, wantErr, ctx.Err())
+		}
+		if consumer.commitCalls != 1 || !reflect.DeepEqual(consumer.attempted, record) {
+			t.Fatalf("expected one commit attempt for original record, got %d attempts, record %+v", consumer.commitCalls, consumer.attempted)
+		}
+		if consumer.allowCalls != 1 || consumer.closeCalls != 1 {
+			t.Fatalf("rebalance/close calls = %d/%d, want 1/1", consumer.allowCalls, consumer.closeCalls)
+		}
+		return metrics
+	}
+
+	failure := errors.New("coordinator unavailable")
+	first := run(func() error {
+		// A separate query must see committed state before Kafka is acknowledged.
+		assertApplied()
+		return failure
+	}, failure)
+	if len(first.retries) != 1 || first.retries[0] != "offset_commit" {
+		t.Fatalf("unexpected first-session retries: %v", first.retries)
+	}
+	assertApplied()
+
+	// Redeliver the same offset to a fresh worker without resetting the database.
+	second := run(func() error { return nil }, nil)
+	if len(second.retries) != 0 || len(second.records) != 1 || second.records[0].disposition != dispositionReplayed {
+		t.Fatalf("expected one clean replay, got retries %v and records %+v", second.retries, second.records)
+	}
+	assertApplied()
+}
 
 func TestPostgresDecisionApplyAndReplayAreAtomicAndIdempotent(t *testing.T) {
 	store, pool := newDecisionIntegrationStore(t)
