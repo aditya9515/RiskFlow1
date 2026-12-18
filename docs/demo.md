@@ -140,6 +140,8 @@ $report.trials | Select-Object payment_id, acceptance_ms, recovery_ms, replay_ht
 $report | ConvertTo-Json -Depth 8
 ```
 
+The payment API job runs `-SelfTest` on pull requests and pushes to `main`. This offline check uses synthetic rows to test state validation, container ownership and timeout handling. It requires no Docker access. Run the three-trial command above separately to exercise the live stack.
+
 The preflight sends one baseline payment. Each trial stops only the disposable decision consumer, submits a fresh synthetic payment and checks PostgreSQL before and after restarting the consumer.
 
 | Observation | During outage | After recovery and replay |

@@ -84,6 +84,11 @@ jobs:
           }
           if ($failed) { exit 1 }
 
+      - name: Test consumer recovery safeguards offline
+        shell: pwsh
+        working-directory: .
+        run: ./scripts/verify-consumer-recovery.ps1 -SelfTest
+
       - name: Set up Go 1.26
         uses: actions/setup-go@v7
         with:

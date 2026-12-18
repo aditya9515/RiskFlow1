@@ -70,6 +70,30 @@ if ($SelfTest) {
     Assert-Owner $project $consumer
     $row = @{status='PENDING_RISK';published=1;decisions=0;audits=0}
     Assert-State $row $true
+    foreach ($status in 'ALLOWED','REVIEW','BLOCKED') {
+        Assert-State @{status=$status;published=1;decisions=1;audits=1} $false
+    }
+
+    # Change one field at a time so another guard cannot mask a regression.
+    foreach ($bad in @(
+        @{field='published';value=0}
+        @{field='published';value=2}
+        @{field='decisions';value=0}
+        @{field='decisions';value=2}
+        @{field='audits';value=0}
+        @{field='audits';value=2}
+        @{field='status';value='PENDING_RISK'}
+    )) {
+        $terminal = @{status='ALLOWED';published=1;decisions=1;audits=1}
+        $terminal[$bad.field] = $bad.value
+        try { Assert-State $terminal $false }
+        catch {
+            if ($_.Exception.Message -like 'Unexpected payment state:*') { continue }
+            throw
+        }
+        throw "Accepted invalid terminal state with $($bad.field)=$($bad.value)"
+    }
+
     foreach ($case in @(
         @{action={Assert-Owner 'riskflow1' $consumer}; expected='Refusing*'}
         @{action={Assert-Owner $project 'postgres'}; expected='Refusing*'}
@@ -79,7 +103,7 @@ if ($SelfTest) {
         try { & $case.action; throw 'Negative check failed' }
         catch { if ($_.Exception.Message -notlike $case.expected) { throw } }
     }
-    'Self-test passed: ownership, service, timeout and premature recovery guards'
+    'Self-test passed: ownership, service, timeout, payment states and row counts'
     return
 }
 
