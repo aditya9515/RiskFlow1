@@ -1,14 +1,20 @@
 # RiskFlow
 
+RiskFlow records payment requests through a Go API and scores fraud risk asynchronously. PostgreSQL stores each payment and its outbox event in one transaction. A Python worker combines Redis features, rules and an XGBoost model, then publishes an explainable decision through Kafka.
+
 ## Follow a payment retry
 
-Start with [local configuration](#local-configuration), [start the stack](#start-the-stack) and run the [payment example](#create-a-payment) twice with the same body and idempotency key. Compare the payment IDs, then [retrieve the payment](#retrieve-a-payment). The database transaction records both the payment and its outbox event. Risk scoring runs separately.
+[Configure the project](#local-configuration), [start the stack](#start-the-stack) and run the [payment example](#create-a-payment) twice with the same body and idempotency key. Compare the payment IDs, then [retrieve the payment](#retrieve-a-payment).
 
-[Local benchmark](docs/benchmarks.md) · [Go verification](#go-verification) · [CI workflow](.github/workflows/ci.yml)
+## Engineering evidence
 
-Three local runs of 250 unique payments at concurrency 25 produced a median 145 requests/s and a median run p95 of 35.6 ms for HTTP acceptance. These timings exclude downstream scoring.
+Use a [disposable database](#go-verification) for the Go integration tests.
 
-RiskFlow is a real-time payment risk and ML decisioning platform. The payment core provides validated, idempotent payment creation backed by a PostgreSQL transaction and transactional outbox. A Python worker consumes those events, maintains online Redis features, combines deterministic rules with a versioned XGBoost model, and publishes explainable risk decisions.
+- **Concurrent retries.** [Send 32 requests with one idempotency key and two amounts](#competing-amounts-on-one-key). One creates a payment, 15 replay it and 16 return a conflict.
+- **Consumer recovery.** Compare a [simulated offset commit failure](#decision-recovery-after-a-failed-offset-commit) with a [live local consumer restart](docs/demo.md#rehearse-a-decision-consumer-outage). The [CI workflow](.github/workflows/ci.yml) checks the restart script’s safeguards offline.
+- **Review queue.** [Inspect the PostgreSQL plans](docs/review-queue-benchmark.md) to see how the existing partial index lets the query stop after 50 pending reviews.
+
+The [local HTTP benchmark](docs/benchmarks.md#payment-acceptance-load) ran three times with 250 unique payments and 25 concurrent requests per run. Median throughput was 145 requests/s. The median of the three p95 acceptance times was 35.6 ms. These timings exclude downstream scoring.
 
 ```mermaid
 flowchart LR

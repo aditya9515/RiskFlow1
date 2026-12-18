@@ -1,8 +1,12 @@
 # Reproducible measurements
 
-## Scope and honesty boundary
+## Pending review query
 
-These are local engineering measurements from 1 September 2026. They are not production capacity, an availability claim, or banking-model performance. The HTTP measurements used one laptop, one Docker Desktop stack, one API instance, one outbox publisher, one risk worker, and one decision consumer. The dashboard and Spark streaming service remained active during the load samples.
+In a local PostgreSQL 17.12 benchmark with 500 pending reviews among 50,000 synthetic records, fetching the oldest 50 took a median **0.35 ms with the existing partial index** and **31.50 ms without it**. Each median covers ten warm executions. These are database execution times. The [query plans and reproduction steps](review-queue-benchmark.md) also cover a queue with 25,000 pending reviews.
+
+## Scope of the September measurements
+
+The remaining measurements come from local tests on 1 September 2026. They do not establish production capacity, availability or banking-model performance. The HTTP measurements used one laptop, one Docker Desktop stack, one API instance, one outbox publisher, one risk worker, and one decision consumer. The dashboard and Spark streaming service remained active during the load samples.
 
 The client called `http://localhost:8080` without TLS or network distance. `POST /v1/payments` latency ends after the PostgreSQL payment/outbox transaction commits; it does not include the asynchronous risk decision. End-to-end decision delay is reported separately.
 
