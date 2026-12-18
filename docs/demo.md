@@ -129,6 +129,29 @@ Expected: application containers are running/healthy, health and readiness are `
 - Do not claim an outcome that has not appeared. If a record remains `PENDING_RISK`, inspect worker health and explain the asynchronous boundary.
 - Do not perform an unpracticed dependency outage during a short recruiter demo. The measured recovery evidence is already documented in [reliability](reliability.md).
 
+## Rehearse a decision-consumer outage
+
+Run this standalone rehearsal from the repository root in PowerShell 7.4+ with local Linux containers and Docker Compose v2 or later. It builds a separate stack and needs no running demo, project .env or credentials. Allow time for image downloads and compilation.
+
+```powershell
+./scripts/verify-consumer-recovery.ps1 -SelfTest
+$report = ./scripts/verify-consumer-recovery.ps1 -Runs 3 -Verbose | ConvertFrom-Json
+$report.trials | Select-Object payment_id, acceptance_ms, recovery_ms, replay_http
+$report | ConvertTo-Json -Depth 8
+```
+
+The preflight sends one baseline payment. Each trial stops only the disposable decision consumer, submits a fresh synthetic payment and checks PostgreSQL before and after restarting the consumer.
+
+| Observation | During outage | After recovery and replay |
+|---|---|---|
+| Payment | PENDING_RISK | ALLOWED, REVIEW or BLOCKED |
+| Published outbox rows | 1 | 1 |
+| Decisions and decision audit events | 0 each | 1 each |
+
+The replay must return HTTP 200 with the original ID. Acceptance time covers the local POST. Recovery time runs from the start request until the database check observes the decision, including Docker startup and polling overhead. These observations do not measure broker failover or guarantee exactly-once delivery.
+
+The default wait for each state is 60 seconds. Use `-TimeoutSeconds 120` on slower machines. The script removes its own containers, network, volumes and locally built images on normal exit or a handled failure. If Docker is interrupted, check the unique `rfcheck-` project printed by `-Verbose` before any manual cleanup. Never stop the regular demo stack for this rehearsal.
+
 ## Claims to avoid
 
 - “Deployed” unless a live URL has actually been tested.
